@@ -7,6 +7,7 @@ import { AiAssistant } from '@/components/AiAssistant';
 import { InvoicePreview } from '@/components/InvoicePreview';
 import { Header } from '@/components/Header';
 import { SavedInvoicesModal } from '@/components/SavedInvoicesModal';
+import { CopyInvoiceModal, CreatedInvoiceCopy } from '@/components/CopyInvoiceModal';
 import { PinLoginModal } from '@/components/PinLoginModal';
 import { RotExportModal } from '@/components/RotExportModal';
 import { CompanySettingsModal } from '@/components/CompanySettingsModal';
@@ -43,6 +44,9 @@ export default function Home() {
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | undefined>();
   const [savedInvoices, setSavedInvoices] = useState<InvoiceData[]>([]);
   const [isSavedModalOpen, setIsSavedModalOpen] = useState(false);
+  const [isCopyModalOpen, setIsCopyModalOpen] = useState(false);
+  const [isCreatingCopies, setIsCreatingCopies] = useState(false);
+  const [createdCopies, setCreatedCopies] = useState<CreatedInvoiceCopy[]>([]);
   const [isRotModalOpen, setIsRotModalOpen] = useState(false);
   const [isCompanyModalOpen, setIsCompanyModalOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<'customers' | 'assistant' | 'preview'>('assistant');
@@ -585,6 +589,69 @@ export default function Home() {
     }
   };
 
+  const handleOpenCopyModal = () => {
+    const hasContent =
+      Boolean(invoice.recipient?.name?.trim()) ||
+      (invoice.items && invoice.items.length > 0) ||
+      Boolean(invoice.projectTitle?.trim());
+
+    if (!hasContent) {
+      showToast('Skriv fakturan innan du skickar den till fler kunder', 'info');
+      return;
+    }
+    if (!invoice.invoiceNumber?.trim()) {
+      showToast('Ange ett fakturanummer innan du skapar kopior', 'info');
+      return;
+    }
+
+    setCreatedCopies([]);
+    setIsCopyModalOpen(true);
+  };
+
+  const handleCreateCopies = async (customerIds: string[]) => {
+    if (!invoice.invoiceNumber?.trim()) {
+      showToast('Ange ett fakturanummer innan du skapar kopior', 'info');
+      return;
+    }
+
+    setIsCreatingCopies(true);
+    try {
+      const saveRes = await fetch('/api/invoices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(invoice),
+      });
+      const saveData = await saveRes.json();
+      if (!saveData.success) {
+        showToast(saveData.error || 'Kunde inte spara fakturan innan kopiorna skapades', 'info');
+        return;
+      }
+
+      const res = await fetch('/api/invoices/copies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invoiceId: invoice.id, customerIds }),
+      });
+      const data = await res.json();
+      if (!data.success || !Array.isArray(data.invoices)) {
+        showToast(data.error || 'Kunde inte skapa fakturorna', 'info');
+        await refreshInvoices();
+        return;
+      }
+
+      await refreshInvoices();
+      setCreatedCopies(data.invoices);
+      const numbers = data.invoices
+        .map((copy: CreatedInvoiceCopy) => `#${copy.invoiceNumber}`)
+        .join(', ');
+      showToast(`Skapade ${data.invoices.length} fakturor: ${numbers}`);
+    } catch {
+      showToast('Kunde inte skapa fakturorna', 'info');
+    } finally {
+      setIsCreatingCopies(false);
+    }
+  };
+
   // Delete invoice from SQLite
   const handleDeleteSavedInvoice = async (id: string) => {
     try {
@@ -632,6 +699,7 @@ export default function Home() {
         onDownloadPdf={handleDownloadPdf}
         onNextInvoice={handleNextInvoice}
         onSaveInvoice={handleSaveInvoice}
+        onCopyToCustomers={handleOpenCopyModal}
         onOpenSavedModal={() => setIsSavedModalOpen(true)}
         savedCount={savedInvoices.length}
         isDownloadingPdf={isDownloadingPdf}
@@ -799,6 +867,30 @@ export default function Home() {
           </div>
         </div>
       </main>
+
+      <CopyInvoiceModal
+        isOpen={isCopyModalOpen}
+        onClose={() => setIsCopyModalOpen(false)}
+        customers={customers}
+        currentCustomerId={invoice.customerId || selectedCustomerId}
+        currentCustomerNumber={invoice.customerNumber || invoice.recipient?.customerNumber}
+        invoiceNumber={invoice.invoiceNumber}
+        recipientName={invoice.recipient?.name || ''}
+        isCreating={isCreatingCopies}
+        created={createdCopies}
+        onCreate={handleCreateCopies}
+        onOpenInvoice={(invoiceId) => {
+          const selected = savedInvoices.find((saved) => saved.id === invoiceId);
+          if (!selected) {
+            showToast('Fakturan sparades, men kunde inte öppnas direkt', 'info');
+            return;
+          }
+          setInvoice(selected);
+          setSelectedCustomerId(selected.customerId);
+          setIsCopyModalOpen(false);
+          showToast(`Laddade faktura #${selected.invoiceNumber}`);
+        }}
+      />
 
       {/* Saved Invoices Modal */}
       <SavedInvoicesModal

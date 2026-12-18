@@ -2,6 +2,7 @@
 
 import React from 'react';
 import {
+  Copy,
   FolderOpen,
   PlusCircle,
   Printer,
@@ -26,6 +27,7 @@ interface HeaderProps {
   onDownloadPdf: () => void;
   onNextInvoice: () => void;
   onSaveInvoice: () => void;
+  onCopyToCustomers: () => void;
   onOpenSavedModal: () => void;
   savedCount: number;
   isDownloadingPdf: boolean;
@@ -46,6 +48,7 @@ export const Header: React.FC<HeaderProps> = ({
   onDownloadPdf,
   onNextInvoice,
   onSaveInvoice,
+  onCopyToCustomers,
   onOpenSavedModal,
   savedCount,
   isDownloadingPdf,
@@ -130,6 +133,16 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <Save className="w-3.5 h-3.5 text-sky-400" />
             <span className="hidden sm:inline">Spara</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onCopyToCustomers}
+            title="Skapa samma faktura till fler kunder, med deras uppgifter och fakturanummer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold border border-slate-700 transition-colors cursor-pointer"
+          >
+            <Copy className="w-3.5 h-3.5 text-amber-300" />
+            <span className="hidden sm:inline">Fler kunder</span>
           </button>
 
           <button
