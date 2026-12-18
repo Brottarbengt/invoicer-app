@@ -1,4 +1,5 @@
 import { InvoiceData, InvoiceItem } from '@/types/invoice';
+import { isReverseVatLine } from '@/utils/reverseVat';
 
 export interface VatBreakdown {
   rate: number; // 25, 12, 6, 0
@@ -21,6 +22,8 @@ export interface InvoiceCalculation {
   rotLaborBase: number;
   rotDeduction: number;
   totalToPayAfterRot: number;
+  reverseVatBase: number;
+  vatLiableBase: number;
 }
 
 export function getItemLineTotal(item: InvoiceItem): number {
@@ -61,6 +64,8 @@ export function getItemLineTotal(item: InvoiceItem): number {
 export function calculateInvoice(invoice: InvoiceData): InvoiceCalculation {
   let subtotalItems = 0;
   let rotLaborBase = 0;
+  let reverseVatItems = 0;
+  let vatLiableItems = 0;
 
   // Samla underlag per momssats
   const rateTotals: Record<number, number> = { 25: 0, 12: 0, 6: 0, 0: 0 };
@@ -70,10 +75,15 @@ export function calculateInvoice(invoice: InvoiceData): InvoiceCalculation {
       const lineTotal = getItemLineTotal(item);
       subtotalItems += lineTotal;
 
-      const rate = [25, 12, 6, 0].includes(item.vatRate) ? item.vatRate : 25;
-      rateTotals[rate] = (rateTotals[rate] || 0) + lineTotal;
+      if (isReverseVatLine(invoice, item)) {
+        reverseVatItems += lineTotal;
+      } else {
+        const rate = [25, 12, 6, 0].includes(item.vatRate) ? item.vatRate : 25;
+        rateTotals[rate] = (rateTotals[rate] || 0) + lineTotal;
+        vatLiableItems += lineTotal;
+      }
 
-      if (item.isRotRut) {
+      if (item.isRotRut && !invoice.enableReverseVat) {
         rotLaborBase += lineTotal;
       }
     }
@@ -99,20 +109,25 @@ export function calculateInvoice(invoice: InvoiceData): InvoiceCalculation {
   // Om rabatt finns, fördela den proportionellt på momssatserna
   const discountRatio = subtotalItems > 0 ? (subtotalItems - discountAmount) / subtotalItems : 1;
 
+  const allItemsReverseCharged =
+    Boolean(invoice.enableReverseVat) && vatLiableItems === 0 && reverseVatItems > 0;
+  const feesFollowReverseVat =
+    Boolean(invoice.enableReverseVat) && (allItemsReverseCharged || subtotalItems === 0);
+
+  let reverseVatBase = reverseVatItems * discountRatio;
+  if (feesFollowReverseVat) {
+    reverseVatBase += shipping + adminFee;
+  }
+
   const vatBreakdown: VatBreakdown[] = [25, 12, 6, 0].map((rate) => {
     let base = (rateTotals[rate] || 0) * discountRatio;
-    
+
     // Om frakt eller expeditionsavgift finns läggs de normalt på 25% moms
-    if (rate === 25) {
+    if (rate === 25 && !feesFollowReverseVat) {
       base += shipping + adminFee;
     }
 
-    let vatAmount = (base * rate) / 100;
-    
-    // Omvänd moms (omvänd skattskyldighet för byggsektorn)
-    if (invoice.enableReverseVat) {
-      vatAmount = 0;
-    }
+    const vatAmount = (base * rate) / 100;
 
     return {
       rate,
@@ -120,6 +135,11 @@ export function calculateInvoice(invoice: InvoiceData): InvoiceCalculation {
       vatAmount: Math.round(vatAmount * 100) / 100,
     };
   });
+
+  reverseVatBase = Math.round(reverseVatBase * 100) / 100;
+  const vatLiableBase = Math.round(
+    vatBreakdown.reduce((sum, v) => sum + v.base, 0) * 100
+  ) / 100;
 
   const totalVat = vatBreakdown.reduce((sum, v) => sum + v.vatAmount, 0);
   const exactTotal = totalBeforeVat + totalVat;
@@ -134,13 +154,13 @@ export function calculateInvoice(invoice: InvoiceData): InvoiceCalculation {
     totalToPay = rounded;
   }
 
-  // ROT / RUT
+  // ROT / RUT — never combined with omvänd betalningsskyldighet
   let rotDeduction = 0;
-  if (invoice.enableRot && rotLaborBase > 0) {
+  if (invoice.enableRot && !invoice.enableReverseVat && rotLaborBase > 0) {
     // Normalt 30% av arbetskostnad inklusive moms för privatperson
     // Arbetskostnad inkl moms = rotLaborBase * 1.25
     const rotPercent = invoice.rotPercent || 30;
-    const laborWithVat = rotLaborBase * (invoice.enableReverseVat ? 1.0 : 1.25);
+    const laborWithVat = rotLaborBase * 1.25;
     rotDeduction = Math.round(((laborWithVat * rotPercent) / 100) * 100) / 100;
   }
 
@@ -161,6 +181,8 @@ export function calculateInvoice(invoice: InvoiceData): InvoiceCalculation {
     rotLaborBase,
     rotDeduction,
     totalToPayAfterRot,
+    reverseVatBase,
+    vatLiableBase,
   };
 }
 

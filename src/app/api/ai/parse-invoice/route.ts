@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { InvoiceData, InvoiceItem } from '@/types/invoice';
 import { getSessionUser } from '@/lib/auth';
 import { applyRotFlagsToItems, convertInclusiveVatPricesFromPrompt } from '@/utils/rotLabor';
+import { applyReverseVatFlagsToItems } from '@/utils/reverseVat';
 
 interface ChatHistoryItem {
   role: 'user' | 'assistant';
@@ -62,6 +63,15 @@ VIKTIGA REGLER FÖR ÄNDRINGAR OCH RADER:
    - Sätt enableRot: true och rotPercent: 30 om användaren önskar ROT-avdrag ELLER om ROT redan är aktivt på fakturan.
    - På ALLA arbetstimmar/snickerirader (unit "tim"/"h"): sätt ALLTID isRotRut: true när ROT är aktivt.
    - Sätt ALLTID isRotRut: false på material, servicebil, frakt och milersättning.
+   - ROT och omvänd betalningsskyldighet får ALDRIG vara aktiva samtidigt.
+
+7b. OMVÄND BETALNINGSSKYLDIGHET:
+   - Sätt enableReverseVat: true om användaren vill fakturera företag med omvänd betalningsskyldighet / omvänd moms / utan moms till byggföretag.
+   - När enableReverseVat är true: sätt enableRot: false.
+   - Sätt isReverseVat: true på rader där köparen ska redovisa momsen.
+   - Sätt isReverseVat: false på rader som fortfarande ska ha moms, t.ex. ren varuförsäljning.
+   - Om användaren inte anger undantag: sätt isReverseVat: true på alla rader när omvänd betalningsskyldighet gäller.
+   - Sätt isReverseVat: false ENDAST om användaren uttryckligen vill ta ut moms på den raden.
 
 8. FAKTURANUMMER:
    - Om användaren ber om att ändra fakturanummer / OCR / referens: sätt "invoiceNumber" till det nya numret (endast siffror, t.ex. "6002").
@@ -79,6 +89,7 @@ Svara ENDAST med ett giltigt JSON-objekt:
   "projectDates": "Tidsperiod eller datum om känt, annars null",
   "enableRot": true,
   "rotPercent": 30,
+  "enableReverseVat": false,
   "items": [
     {
       "description": "Radens beskrivning",
@@ -87,7 +98,8 @@ Svara ENDAST med ett giltigt JSON-objekt:
       "unit": "tim eller st eller mil",
       "unitPrice": 100,
       "vatRate": 25,
-      "isRotRut": false
+      "isRotRut": false,
+      "isReverseVat": false
     }
   ],
   "summaryMessage": "En naturlig förklaring med dina egna ord om vad som ändrades"
@@ -115,7 +127,7 @@ export async function POST(req: NextRequest) {
         ? currentInvoice.items
             .map(
               (it, idx) =>
-                `${idx + 1}. "${it.description}"${it.subDescription ? ` (${it.subDescription})` : ''} - Antal: ${it.quantity} ${it.unit}, À-pris: ${it.unitPrice} kr, ROT: ${it.isRotRut ? 'Ja' : 'Nej'}`
+                `${idx + 1}. "${it.description}"${it.subDescription ? ` (${it.subDescription})` : ''} - Antal: ${it.quantity} ${it.unit}, À-pris: ${it.unitPrice} kr, ROT: ${it.isRotRut ? 'Ja' : 'Nej'}, Omvänd moms: ${it.isReverseVat ? 'Ja' : 'Nej'}`
             )
             .join('\n')
         : 'Inga rader än (tom faktura)';
@@ -133,6 +145,7 @@ BEFINTLIG FAKTURASTATUS:
 - Nuvarande kundnummer: ${currentInvoice.customerNumber || currentInvoice.recipient?.customerNumber || '(ej angett)'}
 - Nuvarande projektnamn: ${currentInvoice.projectTitle || '(ej angett)'}
 - Nuvarande ROT-status: ${currentInvoice.enableRot ? `Ja (${currentInvoice.rotPercent || 30}%)` : 'Nej'}
+- Nuvarande omvänd betalningsskyldighet: ${currentInvoice.enableReverseVat ? 'Ja' : 'Nej'}
 - Befintliga rader på fakturan:
 ${existingItemsText}
 
@@ -198,16 +211,36 @@ ${prompt}
           unitPrice: isNaN(cleanUnitPrice) ? 0 : cleanUnitPrice,
           vatRate: [25, 12, 6, 0].includes(Number(item.vatRate)) ? Number(item.vatRate) : 25,
           isRotRut: Boolean(item.isRotRut),
+          isReverseVat: item.isReverseVat !== undefined ? Boolean(item.isReverseVat) : undefined,
         };
       });
 
       // Convert "725 kr ink moms" → exkl. moms, and mark labor for ROT
       sanitizedItems = convertInclusiveVatPricesFromPrompt(prompt, sanitizedItems);
-      const enableRot =
+      let enableRot =
         ollamaResponse.enableRot !== undefined
           ? Boolean(ollamaResponse.enableRot)
           : Boolean(currentInvoice.enableRot);
+      let enableReverseVat =
+        ollamaResponse.enableReverseVat !== undefined
+          ? Boolean(ollamaResponse.enableReverseVat)
+          : Boolean(currentInvoice.enableReverseVat);
+      if (enableReverseVat) enableRot = false;
+      if (enableRot) enableReverseVat = false;
       sanitizedItems = applyRotFlagsToItems(sanitizedItems, enableRot);
+      const turningReverseVatOn = enableReverseVat && !currentInvoice.enableReverseVat;
+      sanitizedItems = applyReverseVatFlagsToItems(
+        sanitizedItems,
+        enableReverseVat,
+        turningReverseVatOn
+      );
+      if (
+        enableReverseVat &&
+        sanitizedItems.length > 0 &&
+        sanitizedItems.every((item: InvoiceItem) => item.isReverseVat === false)
+      ) {
+        sanitizedItems = applyReverseVatFlagsToItems(sanitizedItems, true, true);
+      }
 
       const cleanProjectDates = (ollamaResponse.projectDates || '')
         .replace(/\s*[-•,]?\s*Fastighet:.*$/i, '')
@@ -226,6 +259,7 @@ ${prompt}
         data: {
           ...ollamaResponse,
           enableRot,
+          enableReverseVat,
           invoiceNumber: rawInvoiceNumber || null,
           projectDates: cleanProjectDates || null,
           items: sanitizedItems,

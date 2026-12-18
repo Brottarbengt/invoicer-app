@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   FileText,
   Trash2,
+  Building2,
 } from 'lucide-react';
 
 interface AiAssistantProps {
@@ -33,6 +34,7 @@ interface Message {
   details?: {
     itemsCount?: number;
     hasRot?: boolean;
+    hasReverseVat?: boolean;
     projectTitle?: string;
     model?: string;
     durationMs?: number;
@@ -200,6 +202,7 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
             projectDates: currentInvoice.projectDates,
             enableRot: currentInvoice.enableRot,
             rotPercent: currentInvoice.rotPercent,
+            enableReverseVat: currentInvoice.enableReverseVat,
             customerNumber: currentInvoice.customerNumber,
             recipient: currentInvoice.recipient,
             items: (currentInvoice.items || []).map((it) => ({
@@ -210,6 +213,7 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
               unitPrice: it.unitPrice,
               vatRate: it.vatRate,
               isRotRut: it.isRotRut,
+              isReverseVat: it.isReverseVat,
             })),
           },
           history,
@@ -230,6 +234,10 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
           projectDates: parsed.projectDates || currentInvoice.projectDates,
           enableRot: parsed.enableRot !== undefined ? parsed.enableRot : currentInvoice.enableRot,
           rotPercent: parsed.rotPercent || currentInvoice.rotPercent || 30,
+          enableReverseVat:
+            parsed.enableReverseVat !== undefined
+              ? parsed.enableReverseVat
+              : currentInvoice.enableReverseVat,
           items: parsed.items && parsed.items.length > 0 ? parsed.items : currentInvoice.items,
         });
 
@@ -240,6 +248,7 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
           details: {
             itemsCount: parsed.items?.length,
             hasRot: parsed.enableRot,
+            hasReverseVat: parsed.enableReverseVat,
             projectTitle: parsed.projectTitle,
             model: result.source === 'ollama' ? result.model || selectedModel : 'Lokal regelmotor',
             durationMs: result.durationMs,
@@ -378,6 +387,11 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
                       30% ROT aktivt
                     </span>
                   )}
+                  {m.details.hasReverseVat && (
+                    <span className="bg-amber-50 text-amber-800 font-bold px-2 py-0.5 rounded text-[10px] border border-amber-200">
+                      Omvänd betalningsskyldighet
+                    </span>
+                  )}
                   {m.details.model && (
                     <span className="text-[9.5px] text-slate-400 font-mono ml-auto">
                       ⚡ {m.details.model} {m.details.durationMs ? `(${(m.details.durationMs / 1000).toFixed(1)}s)` : ''}
@@ -447,41 +461,80 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
         </div>
       )}
 
-      {/* ROT Toggle Bar with Checkbox */}
-      <div className="px-3.5 py-2 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs">
-        <label className="flex items-center gap-2 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={currentInvoice.enableRot}
-            onChange={(e) =>
-              onApplyInvoiceData({
-                enableRot: e.target.checked,
-                rotPercent: currentInvoice.rotPercent || 30,
-              })
-            }
-            className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 cursor-pointer accent-emerald-600"
-          />
+      {/* ROT / reverse charge toggles — only one mode at a time */}
+      <div className="px-3.5 py-2 bg-slate-50 border-t border-slate-200 space-y-1.5 text-xs">
+        <div className="flex items-center justify-between">
+          <label className="flex items-center gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={currentInvoice.enableRot}
+              onChange={(e) =>
+                onApplyInvoiceData({
+                  enableRot: e.target.checked,
+                  enableReverseVat: e.target.checked ? false : currentInvoice.enableReverseVat,
+                  rotPercent: currentInvoice.rotPercent || 30,
+                })
+              }
+              className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 cursor-pointer accent-emerald-600"
+            />
+            <span
+              className={`font-bold flex items-center gap-1.5 ${
+                currentInvoice.enableRot ? 'text-emerald-900' : 'text-slate-700'
+              }`}
+            >
+              <ShieldCheck
+                className={`w-3.5 h-3.5 ${currentInvoice.enableRot ? 'text-emerald-600' : 'text-slate-400'}`}
+              />
+              <span>ROT-faktura (30% avdrag på arbetskostnad)</span>
+            </span>
+          </label>
+
           <span
-            className={`font-bold flex items-center gap-1.5 ${
-              currentInvoice.enableRot ? 'text-emerald-900' : 'text-slate-700'
+            className={`text-[9.5px] font-bold px-2 py-0.5 rounded-full border transition-all ${
+              currentInvoice.enableRot
+                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                : 'bg-slate-200/60 text-slate-500 border-slate-300'
             }`}
           >
-            <ShieldCheck
-              className={`w-3.5 h-3.5 ${currentInvoice.enableRot ? 'text-emerald-600' : 'text-slate-400'}`}
-            />
-            <span>ROT-faktura (30% avdrag på arbetskostnad)</span>
+            {currentInvoice.enableRot ? '✓ ROT AKTIVT' : 'EJ ROT'}
           </span>
-        </label>
+        </div>
 
-        <span
-          className={`text-[9.5px] font-bold px-2 py-0.5 rounded-full border transition-all ${
-            currentInvoice.enableRot
-              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-              : 'bg-slate-200/60 text-slate-500 border-slate-300'
-          }`}
-        >
-          {currentInvoice.enableRot ? '✓ ROT AKTIVT' : 'EJ ROT'}
-        </span>
+        <div className="flex items-center justify-between">
+          <label className="flex items-center gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={Boolean(currentInvoice.enableReverseVat)}
+              onChange={(e) =>
+                onApplyInvoiceData({
+                  enableReverseVat: e.target.checked,
+                  enableRot: e.target.checked ? false : currentInvoice.enableRot,
+                })
+              }
+              className="w-4 h-4 text-amber-600 rounded border-slate-300 focus:ring-amber-500 cursor-pointer accent-amber-600"
+            />
+            <span
+              className={`font-bold flex items-center gap-1.5 ${
+                currentInvoice.enableReverseVat ? 'text-amber-950' : 'text-slate-700'
+              }`}
+            >
+              <Building2
+                className={`w-3.5 h-3.5 ${currentInvoice.enableReverseVat ? 'text-amber-600' : 'text-slate-400'}`}
+              />
+              <span>Omvänd betalningsskyldighet</span>
+            </span>
+          </label>
+
+          <span
+            className={`text-[9.5px] font-bold px-2 py-0.5 rounded-full border transition-all ${
+              currentInvoice.enableReverseVat
+                ? 'bg-amber-100 text-amber-900 border-amber-300'
+                : 'bg-slate-200/60 text-slate-500 border-slate-300'
+            }`}
+          >
+            {currentInvoice.enableReverseVat ? '✓ OMVÄND MOMS' : 'MED MOMS'}
+          </span>
+        </div>
       </div>
 
       {/* Input Box (Cursor IDE Style) or Minimized Offline State */}

@@ -4,6 +4,12 @@ import React from 'react';
 import { InvoiceData, InvoiceItem, RecipientInfo, SenderInfo } from '@/types/invoice';
 import { calculateInvoice, formatSEK, getItemLineTotal } from '@/utils/calculations';
 import { isNonLaborItem, isRotEligibleLabor } from '@/utils/rotLabor';
+import {
+  REVERSE_VAT_INVOICE_LABEL,
+  buyerVatNumberLabel,
+  formatBuyerVatNumber,
+  isReverseVatLine,
+} from '@/utils/reverseVat';
 import { Plus, DollarSign, Trash2 } from 'lucide-react';
 
 interface InvoicePreviewProps {
@@ -27,8 +33,16 @@ export const InvoicePreview: React.FC<InvoicePreviewProps> = ({ invoice, onUpdat
 
   // ROT calculations
   const rotExclMoms = invoice.enableRot && calc.rotDeduction > 0 ? calc.rotDeduction / 1.25 : 0;
-  const taxableBase = Math.max(0, calc.totalBeforeVat - rotExclMoms);
-  const vatAmount = taxableBase * 0.25;
+  const hasReverseVat = Boolean(invoice.enableReverseVat) && calc.reverseVatBase > 0;
+  const taxableBase =
+    invoice.enableRot && calc.rotDeduction > 0
+      ? Math.max(0, calc.totalBeforeVat - rotExclMoms)
+      : hasReverseVat && calc.vatLiableBase > 0
+        ? calc.vatLiableBase
+        : calc.totalBeforeVat;
+  const vatAmount =
+    invoice.enableRot && calc.rotDeduction > 0 ? taxableBase * 0.25 : calc.totalVat;
+  const buyerVatNumber = formatBuyerVatNumber(invoice.recipient.orgOrPersonNumber);
 
   const updateInvoice = (updates: Partial<InvoiceData>) => {
     if (!onUpdateInvoice) return;
@@ -96,6 +110,7 @@ export const InvoicePreview: React.FC<InvoicePreviewProps> = ({ invoice, onUpdat
           totalPrice: null,
           vatRate: 25,
           isRotRut: false,
+          isReverseVat: Boolean(invoice.enableReverseVat),
         }
       : {
           id: `item-${Date.now()}`,
@@ -108,6 +123,7 @@ export const InvoicePreview: React.FC<InvoicePreviewProps> = ({ invoice, onUpdat
           totalPrice: null,
           vatRate: 25,
           isRotRut: false,
+          isReverseVat: Boolean(invoice.enableReverseVat),
         };
     onUpdateInvoice({
       ...invoice,
@@ -236,6 +252,13 @@ export const InvoicePreview: React.FC<InvoicePreviewProps> = ({ invoice, onUpdat
                   />
                   <input
                     type="text"
+                    value={invoice.recipient.company || ''}
+                    onChange={(e) => updateRecipient({ company: e.target.value })}
+                    placeholder="Företag"
+                    className={`w-full font-semibold text-slate-800 bg-transparent hover:bg-slate-50 focus:bg-white focus:ring-1 focus:ring-blue-400 rounded px-1 -mx-1 outline-none transition-colors ${!invoice.recipient.company ? 'print:hidden' : ''}`}
+                  />
+                  <input
+                    type="text"
                     value={invoice.recipient.address || ''}
                     onChange={(e) => updateRecipient({ address: e.target.value })}
                     className={`w-full bg-transparent hover:bg-slate-50 focus:bg-white focus:ring-1 focus:ring-blue-400 rounded px-1 -mx-1 outline-none transition-colors ${!invoice.recipient.address ? 'print:hidden' : ''}`}
@@ -246,11 +269,17 @@ export const InvoicePreview: React.FC<InvoicePreviewProps> = ({ invoice, onUpdat
                     onChange={(e) => updateRecipient({ zipAndCity: e.target.value })}
                     className={`w-full bg-transparent hover:bg-slate-50 focus:bg-white focus:ring-1 focus:ring-blue-400 rounded px-1 -mx-1 outline-none transition-colors ${!invoice.recipient.zipAndCity ? 'print:hidden' : ''}`}
                   />
-                  <div className={`flex items-center gap-1 pt-0.5 ${!invoice.recipient.orgOrPersonNumber ? 'print:hidden' : ''}`}>
-                    <span className="text-slate-500 font-semibold shrink-0">Personnr:</span>
+                  <div className={`flex items-center gap-1 pt-0.5 ${!invoice.recipient.orgOrPersonNumber && !invoice.enableReverseVat ? 'print:hidden' : ''}`}>
+                    <span className="text-slate-500 font-semibold shrink-0">
+                      {buyerVatNumberLabel(invoice)}
+                    </span>
                     <input
                       type="text"
-                      value={invoice.recipient.orgOrPersonNumber || ''}
+                      value={
+                        invoice.enableReverseVat
+                          ? buyerVatNumber || invoice.recipient.orgOrPersonNumber || ''
+                          : invoice.recipient.orgOrPersonNumber || ''
+                      }
                       onChange={(e) => updateRecipient({ orgOrPersonNumber: e.target.value })}
                       className="w-full font-mono text-[11px] bg-transparent hover:bg-slate-50 focus:bg-white focus:ring-1 focus:ring-blue-400 rounded px-1 -mx-1 outline-none transition-colors"
                     />
@@ -270,14 +299,20 @@ export const InvoicePreview: React.FC<InvoicePreviewProps> = ({ invoice, onUpdat
                   <div className="text-[14px] font-bold text-slate-900 mb-0.5">
                     {invoice.recipient.name}
                   </div>
+                  {invoice.recipient.company && (
+                    <div className="font-semibold text-slate-800">{invoice.recipient.company}</div>
+                  )}
                   {invoice.recipient.address && (
                     <div>
                       {invoice.recipient.address}, {invoice.recipient.zipAndCity}
                     </div>
                   )}
-                  {invoice.recipient.orgOrPersonNumber && (
+                  {(invoice.recipient.orgOrPersonNumber || invoice.enableReverseVat) && (
                     <div>
-                      <strong className="text-slate-700">Personnr:</strong> {invoice.recipient.orgOrPersonNumber}
+                      <strong className="text-slate-700">{buyerVatNumberLabel(invoice)}</strong>{' '}
+                      {invoice.enableReverseVat
+                        ? buyerVatNumber || invoice.recipient.orgOrPersonNumber || '—'
+                        : invoice.recipient.orgOrPersonNumber}
                     </div>
                   )}
                   {invoice.recipient.propertyDesignation && (
@@ -668,6 +703,44 @@ export const InvoicePreview: React.FC<InvoicePreviewProps> = ({ invoice, onUpdat
 
                             return null;
                           })()}
+
+                          {/* Reverse charge marker: choose which rows still carry VAT */}
+                          {(() => {
+                            if (!invoice.enableReverseVat) return null;
+                            const reverseCharged = isReverseVatLine(invoice, item);
+
+                            if (reverseCharged) {
+                              return isEditable ? (
+                                <button
+                                  type="button"
+                                  onClick={() => updateItem(idx, { isReverseVat: false })}
+                                  title="Klicka för att ta ut moms på denna rad"
+                                  className="text-[8.5px] font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 px-1.5 py-0.2 rounded uppercase transition-colors cursor-pointer shrink-0 select-none"
+                                >
+                                  Omvänd
+                                </button>
+                              ) : (
+                                <span className="text-[8.5px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded uppercase shrink-0">
+                                  Omvänd
+                                </span>
+                              );
+                            }
+
+                            return isEditable ? (
+                              <button
+                                type="button"
+                                onClick={() => updateItem(idx, { isReverseVat: true })}
+                                title="Klicka för omvänd betalningsskyldighet på denna rad"
+                                className="text-[8.5px] font-bold text-slate-700 bg-slate-100 hover:bg-amber-50 border border-slate-300 hover:border-amber-300 px-1.5 py-0.2 rounded uppercase transition-colors cursor-pointer shrink-0 select-none"
+                              >
+                                Moms {item.vatRate || 25}%
+                              </button>
+                            ) : (
+                              <span className="text-[8.5px] font-bold text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.2 rounded uppercase shrink-0">
+                                Moms {item.vatRate || 25}%
+                              </span>
+                            );
+                          })()}
                         </div>
 
                         {/* Undertext / Detaljer */}
@@ -947,13 +1020,29 @@ export const InvoicePreview: React.FC<InvoicePreviewProps> = ({ invoice, onUpdat
                 . Vid eventuellt avslag debiteras kvarvarande belopp.
               </div>
             )}
+
+            {hasReverseVat && (
+              <div className="mt-2 p-2 bg-amber-50 border border-amber-200 rounded-lg text-[9.5px] text-amber-950 leading-snug">
+                <strong>{REVERSE_VAT_INVOICE_LABEL}</strong>
+                <br />
+                Köparen är betalningsskyldig för momsen. Säljaren tar inte ut moms på{' '}
+                {formatSEK(calc.reverseVatBase)} kr
+                {calc.vatLiableBase > 0
+                  ? `. Moms tas ut på ${formatSEK(calc.vatLiableBase)} kr`
+                  : ''}
+                .
+                {buyerVatNumber
+                  ? ` Köparens momsregistreringsnummer: ${buyerVatNumber}.`
+                  : ' Ange köparens momsregistreringsnummer.'}
+              </div>
+            )}
           </div>
 
           {/* Summeringskort */}
           <div className="col-span-5 bg-white border border-slate-300 rounded-xl overflow-hidden text-xs">
             <div className="p-3 space-y-1 text-[11.5px]">
               <div className="flex justify-between text-slate-600">
-                <span>Delsumma före ROT:</span>
+                <span>{invoice.enableRot ? 'Delsumma före ROT:' : 'Delsumma:'}</span>
                 <span className="font-medium text-slate-800">{formatSEK(calc.totalBeforeVat)} kr</span>
               </div>
 
@@ -964,13 +1053,20 @@ export const InvoicePreview: React.FC<InvoicePreviewProps> = ({ invoice, onUpdat
                 </div>
               )}
 
+              {hasReverseVat && (
+                <div className="flex justify-between text-amber-800 font-semibold">
+                  <span>{REVERSE_VAT_INVOICE_LABEL}:</span>
+                  <span>{formatSEK(calc.reverseVatBase)} kr</span>
+                </div>
+              )}
+
               <div className="flex justify-between font-bold text-slate-900 pt-1 border-t border-slate-200">
                 <span>Beskattningsunderlag:</span>
                 <span>{formatSEK(taxableBase)} kr</span>
               </div>
 
               <div className="flex justify-between text-slate-700">
-                <span>Moms (25%):</span>
+                <span>{hasReverseVat && calc.totalVat === 0 ? 'Moms:' : 'Moms (25%):'}</span>
                 <span className="font-medium">{formatSEK(vatAmount)} kr</span>
               </div>
 

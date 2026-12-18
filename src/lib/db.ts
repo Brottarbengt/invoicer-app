@@ -16,6 +16,7 @@ let dbInstance: DatabaseSync | null = null;
 export function getDatabase(): DatabaseSync {
   if (!dbInstance) {
     dbInstance = new DatabaseSync(DB_PATH);
+    dbInstance.exec('PRAGMA foreign_keys = ON');
     initSchema(dbInstance);
     seedInitialData(dbInstance);
   }
@@ -122,6 +123,67 @@ function initSchema(db: DatabaseSync) {
       ON customers(user_id, customer_number)
       WHERE customer_number IS NOT NULL AND customer_number != '';
   `);
+
+  linkInvoicesToCustomers(db);
+}
+
+type CustomerMatch = { id: string; name: string };
+
+/** Add invoices.customer_id and attach existing invoices to the matching customer row. */
+export function linkInvoicesToCustomers(db: DatabaseSync) {
+  const columns = db.prepare('PRAGMA table_info(invoices)').all() as Array<{ name: string }>;
+  if (!columns.some((column) => column.name === 'customer_id')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN customer_id TEXT');
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_invoices_customer_id
+      ON invoices(customer_id);
+  `);
+
+  const unlinked = db
+    .prepare(
+      `
+      SELECT id, user_id, customer_number, recipient_name, data_json
+      FROM invoices
+      WHERE customer_id IS NULL OR customer_id = ''
+    `
+    )
+    .all() as Array<{
+    id: string;
+    user_id: string;
+    customer_number: string | null;
+    recipient_name: string | null;
+    data_json: string;
+  }>;
+
+  const findByNumber = db.prepare(
+    'SELECT id, name FROM customers WHERE user_id = ? AND customer_number = ?'
+  );
+  const setLink = db.prepare('UPDATE invoices SET customer_id = ?, data_json = ? WHERE id = ?');
+
+  for (const invoice of unlinked) {
+    const customerId = matchCustomerId(
+      findByNumber.all(invoice.user_id, invoice.customer_number || '') as CustomerMatch[],
+      invoice.recipient_name || ''
+    );
+    if (!customerId) continue;
+
+    let dataJson = invoice.data_json;
+    try {
+      const parsed = JSON.parse(invoice.data_json);
+      parsed.customerId = customerId;
+      dataJson = JSON.stringify(parsed);
+    } catch {
+      dataJson = invoice.data_json;
+    }
+    setLink.run(customerId, dataJson, invoice.id);
+  }
+}
+
+function matchCustomerId(matches: CustomerMatch[], recipientName: string): string | null {
+  if (matches.length === 1) return matches[0].id;
+  const named = matches.find((match) => match.name === recipientName);
+  return named?.id || null;
 }
 
 export function hashPin(pin: string): string {

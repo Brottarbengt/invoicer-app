@@ -12,6 +12,8 @@ export interface InvoiceItem {
   totalPrice?: number | null;
   vatRate: number; // 25, 12, 6, 0
   isRotRut?: boolean;
+  /** When reverse charge is on: true = buyer accounts for VAT, false = seller charges VAT. */
+  isReverseVat?: boolean;
 }
 
 export interface SenderInfo {
@@ -99,6 +101,8 @@ export interface InvoiceData {
   ourReference: string;
   yourReference: string;
   customerNumber: string;
+  /** customers.id. This is the durable link between an invoice and its customer. */
+  customerId?: string;
   orderNumber: string;
   currency: string;
   
@@ -120,6 +124,7 @@ export interface InvoiceData {
   enableRounding: boolean;
   enableRot: boolean;
   rotPercent: number; // standard 30%
+  /** Omvänd betalningsskyldighet. Cannot be combined with ROT. */
   enableReverseVat: boolean;
   
   notes: string;

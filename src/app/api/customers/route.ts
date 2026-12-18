@@ -185,6 +185,20 @@ export async function DELETE(req: NextRequest) {
     }
 
     const db = getDatabase();
+    const linkedInvoice = db
+      .prepare('SELECT invoice_number FROM invoices WHERE customer_id = ? AND user_id = ? LIMIT 1')
+      .get(id, session.userId) as { invoice_number: string } | undefined;
+
+    if (linkedInvoice) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Kunden har sparade fakturor, bland annat #${linkedInvoice.invoice_number}, och kan inte tas bort.`,
+        },
+        { status: 409 }
+      );
+    }
+
     db.prepare('DELETE FROM customers WHERE id = ? AND user_id = ?').run(id, session.userId);
 
     const updatedList = db

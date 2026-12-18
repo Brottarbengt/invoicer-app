@@ -12,6 +12,7 @@ import { RotExportModal } from '@/components/RotExportModal';
 import { CompanySettingsModal } from '@/components/CompanySettingsModal';
 import { downloadPdfDirectly } from '@/utils/pdfExport';
 import { applyRotFlagsToItems } from '@/utils/rotLabor';
+import { applyReverseVatFlagsToItems, clearRotFlags } from '@/utils/reverseVat';
 import { Check, ZoomIn, ZoomOut, Sparkles, FileCode2, Building2 } from 'lucide-react';
 
 interface AuthUser {
@@ -218,14 +219,96 @@ export default function Home() {
     handleInvoiceChange({
       ...invoice,
       enableRot: enabled,
+      enableReverseVat: enabled ? false : invoice.enableReverseVat,
       rotPercent: invoice.rotPercent || 30,
-      items: applyRotFlagsToItems(invoice.items, enabled),
+      items: applyReverseVatFlagsToItems(
+        applyRotFlagsToItems(invoice.items, enabled),
+        enabled ? false : invoice.enableReverseVat
+      ),
     });
-    showToast(enabled ? 'ROT aktiverat (30% på arbetskostnad)' : 'ROT avstängt', 'info');
+    showToast(
+      enabled
+        ? invoice.enableReverseVat
+          ? 'ROT aktiverat. Omvänd betalningsskyldighet stängdes av.'
+          : 'ROT aktiverat (30% på arbetskostnad)'
+        : 'ROT avstängt',
+      'info'
+    );
   };
+
+  /** Toggle reverse charge. ROT is turned off because only one mode can apply. */
+  const handleToggleReverseVat = (enabled: boolean) => {
+    handleInvoiceChange({
+      ...invoice,
+      enableReverseVat: enabled,
+      enableRot: enabled ? false : invoice.enableRot,
+      items: enabled
+        ? applyReverseVatFlagsToItems(clearRotFlags(invoice.items), true, true)
+        : applyReverseVatFlagsToItems(invoice.items, false),
+    });
+    showToast(
+      enabled
+        ? invoice.enableRot
+          ? 'Omvänd betalningsskyldighet aktiverad. ROT stängdes av.'
+          : 'Omvänd betalningsskyldighet aktiverad. Klicka på en rad för att ta ut moms.'
+        : 'Omvänd betalningsskyldighet avstängd',
+      'info'
+    );
+  };
+
+  const recipientFromCustomer = (customer: SavedCustomer): RecipientInfo => ({
+    name: customer.name,
+    company: customer.company || '',
+    address: customer.address || '',
+    zipAndCity: customer.zipAndCity || '',
+    customerNumber: customer.customerNumber || '',
+    email: customer.email || '',
+    phone: customer.phone || '',
+    orgOrPersonNumber: customer.orgOrPersonNumber || '',
+    propertyDesignation: customer.propertyDesignation || '',
+    housingType: customer.housingType,
+    apartmentNumber: customer.apartmentNumber,
+    brfOrgNumber: customer.brfOrgNumber,
+  });
+
+  const isCurrentInvoiceSaved = savedInvoices.some((saved) => saved.id === invoice.id);
 
   // Select customer from sidebar
   const handleSelectCustomer = async (customer: SavedCustomer) => {
+    const currentCustomerNumber = (
+      invoice.customerNumber ||
+      invoice.recipient?.customerNumber ||
+      ''
+    ).trim();
+    const nextCustomerNumber = (customer.customerNumber || '').trim();
+    const switchingSavedInvoiceCustomer =
+      isCurrentInvoiceSaved &&
+      Boolean(nextCustomerNumber) &&
+      currentCustomerNumber !== nextCustomerNumber;
+
+    // A saved invoice must keep its own customer. Choosing another customer starts a new invoice.
+    if (switchingSavedInvoiceCustomer) {
+      const invoiceNumber = nextCustomerNumber
+        ? await fetchNextInvoiceNumber(nextCustomerNumber)
+        : invoice.invoiceNumber;
+      const blank = buildBlankInvoice(invoiceNumber, currentUser?.senderProfile);
+      setSelectedCustomerId(customer.id);
+      setInvoice({
+        ...blank,
+        customerId: customer.id,
+        customerNumber: nextCustomerNumber,
+        yourReference: customer.name.split(' ')[0] || '',
+        recipient: recipientFromCustomer(customer),
+      });
+      showToast(
+        `Ny faktura för ${customer.name} (#${invoiceNumber}). Faktura #${invoice.invoiceNumber} ligger kvar i arkivet.`
+      );
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setMobileTab('assistant');
+      }
+      return;
+    }
+
     setSelectedCustomerId(customer.id);
 
     const currentNum = (invoice.invoiceNumber || '').trim();
@@ -240,22 +323,10 @@ export default function Home() {
     const updated: InvoiceData = {
       ...invoice,
       invoiceNumber,
+      customerId: customer.id,
       customerNumber: customer.customerNumber || invoice.customerNumber,
       yourReference: customer.name.split(' ')[0] || invoice.yourReference,
-      recipient: {
-        name: customer.name,
-        company: customer.company || '',
-        address: customer.address || '',
-        zipAndCity: customer.zipAndCity || '',
-        customerNumber: customer.customerNumber || '',
-        email: customer.email || '',
-        phone: customer.phone || '',
-        orgOrPersonNumber: customer.orgOrPersonNumber || '',
-        propertyDesignation: customer.propertyDesignation || '',
-        housingType: customer.housingType,
-        apartmentNumber: customer.apartmentNumber,
-        brfOrgNumber: customer.brfOrgNumber,
-      },
+      recipient: recipientFromCustomer(customer),
     };
     handleInvoiceChange(updated);
     showToast(`Kunden ${customer.name} har valts (#${invoiceNumber})`);
@@ -308,6 +379,7 @@ export default function Home() {
   const handleApplyAiData = (data: Partial<InvoiceData> & { customerName?: string }) => {
     let newRecipient = invoice.recipient;
     let newCustomerNumber = invoice.customerNumber;
+    let newCustomerId = invoice.customerId;
     let newYourRef = invoice.yourReference;
 
     if (data.customerName) {
@@ -320,6 +392,7 @@ export default function Home() {
       );
       if (match) {
         setSelectedCustomerId(match.id);
+        newCustomerId = match.id;
         newCustomerNumber = match.customerNumber || invoice.customerNumber;
         newYourRef = match.name.split(' ')[0] || invoice.yourReference;
         newRecipient = {
@@ -344,22 +417,49 @@ export default function Home() {
         ? String(data.invoiceNumber).replace(/\D/g, '')
         : invoice.invoiceNumber;
 
-    const enableRot =
+    let enableRot =
       data.enableRot !== undefined ? Boolean(data.enableRot) : invoice.enableRot;
-    const baseItems = data.items && data.items.length > 0 ? data.items : invoice.items;
-    const items = applyRotFlagsToItems(baseItems, enableRot);
+    let enableReverseVat =
+      data.enableReverseVat !== undefined
+        ? Boolean(data.enableReverseVat)
+        : invoice.enableReverseVat;
 
-    // Pure ROT toggle from checkbox — avoid "AI updated" toast noise
-    const onlyRotToggle =
-      data.enableRot !== undefined &&
-      Object.keys(data).every((k) => k === 'enableRot' || k === 'rotPercent');
+    if (data.enableReverseVat === true) {
+      enableRot = false;
+      enableReverseVat = true;
+    } else if (data.enableRot === true) {
+      enableReverseVat = false;
+      enableRot = true;
+    } else if (enableRot && enableReverseVat) {
+      enableReverseVat = false;
+    }
+
+    const baseItems = data.items && data.items.length > 0 ? data.items : invoice.items;
+    const turningReverseVatOn = enableReverseVat && !invoice.enableReverseVat;
+    const items = applyReverseVatFlagsToItems(
+      applyRotFlagsToItems(baseItems, enableRot),
+      enableReverseVat,
+      turningReverseVatOn
+    );
+
+    // Pure ROT / reverse-VAT toggle from checkbox — avoid "AI updated" toast noise
+    const onlyModeToggle =
+      (data.enableRot !== undefined || data.enableReverseVat !== undefined) &&
+      Object.keys(data).every(
+        (k) =>
+          k === 'enableRot' ||
+          k === 'rotPercent' ||
+          k === 'enableReverseVat'
+      );
 
     const updated: InvoiceData = {
       ...invoice,
       ...data,
       enableRot,
+      enableReverseVat,
       rotPercent: data.rotPercent || invoice.rotPercent || 30,
       invoiceNumber: nextInvoiceNumber,
+      customerId: newCustomerId,
       customerNumber: newCustomerNumber,
       yourReference: newYourRef,
       recipient: newRecipient,
@@ -369,8 +469,19 @@ export default function Home() {
     };
     handleInvoiceChange(updated);
 
-    if (onlyRotToggle) {
-      showToast(enableRot ? 'ROT aktiverat (30% på arbetskostnad)' : 'ROT avstängt', 'info');
+    if (onlyModeToggle) {
+      if (data.enableReverseVat === true) {
+        showToast(
+          'Omvänd betalningsskyldighet aktiverad. Klicka på en rad för att ta ut moms.',
+          'info'
+        );
+      } else if (data.enableRot === true) {
+        showToast('ROT aktiverat (30% på arbetskostnad)', 'info');
+      } else if (data.enableReverseVat === false && invoice.enableReverseVat) {
+        showToast('Omvänd betalningsskyldighet avstängd', 'info');
+      } else {
+        showToast(enableRot ? 'ROT aktiverat (30% på arbetskostnad)' : 'ROT avstängt', 'info');
+      }
     } else {
       showToast(
         data.invoiceNumber
@@ -584,7 +695,7 @@ export default function Home() {
                 </span>
               </span>
 
-              {/* ROT Toggle, ROT File Export, Zoom & Quick manual toggle */}
+              {/* ROT Toggle, reverse charge, ROT File Export, Zoom & Quick manual toggle */}
               <div className="flex items-center gap-2">
                 <label
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer select-none ${
@@ -601,6 +712,23 @@ export default function Home() {
                     className="w-3.5 h-3.5 rounded text-emerald-600 accent-emerald-600 cursor-pointer"
                   />
                   <span>ROT (30%)</span>
+                </label>
+
+                <label
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer select-none ${
+                    invoice.enableReverseVat
+                      ? 'bg-amber-50 text-amber-900 border-amber-300 ring-1 ring-amber-400/40 shadow-xs'
+                      : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                  title="Omvänd betalningsskyldighet: köparen redovisar momsen. Klicka på rader för att välja vad som ska ha moms."
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(invoice.enableReverseVat)}
+                    onChange={(e) => handleToggleReverseVat(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded text-amber-600 accent-amber-600 cursor-pointer"
+                  />
+                  <span>Omvänd moms</span>
                 </label>
 
                 {invoice.enableRot && (
